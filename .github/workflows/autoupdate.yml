@@ -8,6 +8,10 @@ name: Autoupdate
 #   3. schedule — daily safety net at 06:00 UTC in case (1) is ever missed.
 #
 # Public-repo runners are free, so the daily cron costs nothing.
+#
+# We invoke scoop's own checkver / autoupdate PowerShell scripts on a
+# Windows runner — that is the canonical way to update a scoop manifest,
+# and avoids depending on stale third-party Docker actions.
 
 on:
   repository_dispatch:
@@ -29,23 +33,36 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Run scoop excavator
-        uses: Ash258/Scoop-GithubActions@stable
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          SKIP_UPDATED: '1'
-        with:
-          run: excavator
+      - name: Install scoop
+        shell: pwsh
+        run: |
+          Set-ExecutionPolicy RemoteSigned -Scope Process -Force
+          Invoke-Expression (New-Object System.Net.WebClient).DownloadString('https://get.scoop.sh')
+          "$env:USERPROFILE\scoop\shims" >> $env:GITHUB_PATH
 
-      - name: Commit and push
+      - name: Run scoop checkver / autoupdate
+        shell: pwsh
+        run: |
+          $checkver = "$env:USERPROFILE\scoop\apps\scoop\current\bin\checkver.ps1"
+          if (-not (Test-Path $checkver)) {
+            Write-Error "checkver.ps1 not found at $checkver — scoop install may have failed"
+            exit 1
+          }
+          # -App miniforge: only this manifest; -Dir bucket: where to read/write;
+          # -Update: rewrite version + url + hash from the latest release.
+          & $checkver -App miniforge -Dir bucket -Update
+
+      - name: Commit and push if manifest changed
         shell: pwsh
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add bucket/
-          if (git diff --cached --quiet) {
+          $diff = git diff --cached --name-only
+          if (-not $diff) {
             Write-Host "No manifest changes — already up to date."
           } else {
+            Write-Host "Updated: $diff"
             git commit -m "chore(autoupdate): refresh miniforge manifest"
             git push
           }
