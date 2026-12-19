@@ -1,68 +1,41 @@
 name: Autoupdate
 
-# Refreshes bucket/miniforge.json when miniforge cuts a new release.
-# Three triggers, in priority order:
-#   1. repository_dispatch — fired from miniforge's release.yml on tag push
-#      (instant, ~10s after release publishes the artifact).
-#   2. workflow_dispatch — manual run from the Actions UI.
-#   3. schedule — daily safety net at 06:00 UTC in case (1) is ever missed.
-#
-# Public-repo runners are free, so the daily cron costs nothing.
-#
-# We invoke scoop's own checkver / autoupdate PowerShell scripts on a
-# Windows runner — that is the canonical way to update a scoop manifest,
-# and avoids depending on stale third-party Docker actions.
-
 on:
   repository_dispatch:
     types: [miniforge-release]
   workflow_dispatch:
   schedule:
-    - cron: '0 6 * * *'
+    - cron: '17 6 * * *'
+  pull_request:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  excavate:
-    name: Refresh manifest from latest miniforge release
-    runs-on: windows-latest
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - name: Checkout bucket
-        uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          fetch-depth: 0
+          persist-credentials: false
+      - run: node --test update.test.mjs
 
-      - name: Install scoop
-        shell: pwsh
-        run: |
-          Set-ExecutionPolicy RemoteSigned -Scope Process -Force
-          Invoke-Expression (New-Object System.Net.WebClient).DownloadString('https://get.scoop.sh')
-          "$env:USERPROFILE\scoop\shims" >> $env:GITHUB_PATH
-
-      - name: Run scoop checkver / autoupdate
-        shell: pwsh
-        run: |
-          $checkver = "$env:USERPROFILE\scoop\apps\scoop\current\bin\checkver.ps1"
-          if (-not (Test-Path $checkver)) {
-            Write-Error "checkver.ps1 not found at $checkver — scoop install may have failed"
-            exit 1
-          }
-          # -App miniforge: only this manifest; -Dir bucket: where to read/write;
-          # -Update: rewrite version + url + hash from the latest release.
-          & $checkver -App miniforge -Dir bucket -Update
-
-      - name: Commit and push if manifest changed
-        shell: pwsh
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add bucket/
-          $diff = git diff --cached --name-only
-          if (-not $diff) {
-            Write-Host "No manifest changes — already up to date."
-          } else {
-            Write-Host "Updated: $diff"
-            git commit -m "chore(autoupdate): refresh miniforge manifest"
-            git push
-          }
+  propose:
+    needs: test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    concurrency: scoop-update
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Propose the latest Windows release
+        env:
+          SCOOP_PR_TOKEN: ${{ secrets.SCOOP_PR_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: node update.mjs
