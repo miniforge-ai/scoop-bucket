@@ -2,7 +2,7 @@
 // A dispatch is a wake-up signal, never a download URL or shell command.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 const file = 'bucket/miniforge.json';
@@ -47,14 +47,15 @@ export async function verify({ url, hash }, download = fetch) {
   }
 }
 
-function api(path, data) {
+function api(path, data, token = process.env.GH_TOKEN) {
   const args = data ? ['--input', '-'] : [];
   return JSON.parse(execFileSync('gh', ['api', path, ...args], {
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, GH_TOKEN: token },
     input: JSON.stringify(data), encoding: 'utf8', timeout: 30000
   }));
 }
 
-export function propose(next, repo, base, call = api) {
+export function propose(next, repo, base, call = api, prToken = '') {
   const root = 'repos/' + repo;
   const branch = 'autoupdate/miniforge-' + next.version;
   const title = 'chore(scoop): update Miniforge to ' + next.version;
@@ -85,11 +86,13 @@ export function propose(next, repo, base, call = api) {
   }
   const head = repo.split('/')[0] + ':' + branch;
   if (call(root + '/pulls?state=open&base=main&head=' + encodeURIComponent(head)).length) return;
+  const compare = 'https://github.com/' + repo + '/compare/main...' + branch + '?expand=1';
+  if (!prToken) return compare;
   const pr = call(root + '/pulls', {
     base: 'main', head: branch, title,
     body: 'Verified the Windows ZIP against its GitHub digest and published checksum.\n\n' + next.url
-  });
-  console.log(pr.html_url);
+  }, prToken);
+  return pr.html_url;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -97,7 +100,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const next = candidate(current, api('repos/' + upstream + '/releases/latest'));
   if (next) {
     await verify(next);
-    propose(next, process.env.GITHUB_REPOSITORY, process.env.GITHUB_SHA);
+    const link = propose(next, process.env.GITHUB_REPOSITORY, process.env.GITHUB_SHA,
+                         api, process.env.SCOOP_PR_TOKEN);
+    if (link) {
+      console.log('Review the signed manifest update:', link);
+      appendFileSync(process.env.GITHUB_STEP_SUMMARY, '[Review the signed update](' + link + ')\n');
+    }
   } else {
     console.log('No newer Windows release available.');
   }

@@ -39,7 +39,8 @@ test('sign one manifest commit, recover a lost response and never duplicate the 
   let contents;
   let verified = true;
   const branch = 'autoupdate/miniforge-' + next.version;
-  function call(path, data) {
+  function call(path, data, token) {
+    assert.equal(token, path.endsWith('/pulls') ? 'test-only' : undefined);
     if (data) writes.push(path);
     if (path.endsWith('/branches/main')) return { commit: { sha: 'base' } };
     if (path.includes('/matching-refs/')) return contents
@@ -65,7 +66,10 @@ test('sign one manifest commit, recover a lost response and never duplicate the 
     assert.equal(data.head, branch);
     throw Error('lost response');
   }
-  const run = () => propose(next, 'owner/bucket', 'base', call);
+  const run = () => propose(next, 'owner/bucket', 'base', call, 'test-only');
+  assert.equal(propose(next, 'owner/bucket', 'base', call),
+    'https://github.com/owner/bucket/compare/main...' + branch + '?expand=1');
+  assert.deepEqual(writes, ['repos/owner/bucket/git/refs', 'graphql']);
   assert.throws(run, /lost response/);
   run();
   assert.deepEqual(writes, ['repos/owner/bucket/git/refs', 'graphql', 'repos/owner/bucket/pulls']);

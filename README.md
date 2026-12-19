@@ -31,11 +31,16 @@ the bucket keeps the last available version.
 
 For a newer version, the updater verifies the ZIP against the published
 checksum and GitHub's asset digest. It uses GitHub's signed commit API on
-a version branch and opens a pull request. Review and squash-merge that PR
-to publish the manifest. Running the updater again reuses the same proposal.
+a version branch. Review and squash-merge the resulting pull request to
+publish the manifest. Retries reuse the existing branch and open PR.
+
+When the bucket has a `SCOOP_PR_TOKEN` secret scoped to pull request writes
+on this repository, the workflow uses it solely to open the PR. Otherwise
+the Actions summary links to the prefilled PR form. The default Actions
+token creates the signed commit and has read-only pull request access.
 
 If GitHub disables Autoupdate for inactivity, re-enable it in Actions and run
-it on main. The repository must allow GitHub Actions to create pull requests.
+it on main.
 Run `node --test update.test.mjs` with Node 22 or newer to test locally.
 
 ## Reporting issues
