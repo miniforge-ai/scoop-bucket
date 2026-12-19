@@ -34,10 +34,22 @@ checksum and GitHub's asset digest. It uses GitHub's signed commit API on
 a version branch. Review and squash-merge the resulting pull request to
 publish the manifest. Retries reuse the existing branch and open PR.
 
-When the bucket has a `SCOOP_PR_TOKEN` secret scoped to pull request writes
-on this repository, the workflow uses it solely to open the PR. Otherwise
-the Actions summary links to the prefilled PR form. The default Actions
-token creates the signed commit and has read-only pull request access.
+The default Actions token signs the commit and reads open pull requests.
+A separate private GitHub App opens the PR with a short-lived token.
+It cannot write repository contents. Without the App's client ID, the
+Actions summary links to a prefilled PR form.
+
+### Configure the PR App
+
+1. Register a private GitHub App in the Miniforge organization. Disable
+   webhooks. Grant **Pull requests** read and write access and leave the
+   other permissions at their defaults.
+2. Install it only on `miniforge-ai/scoop-bucket`.
+3. Generate a private key. Store the complete PEM as the repository Actions
+   secret `SCOOP_PR_APP_PRIVATE_KEY`. Keep it out of the repository.
+4. Set the Actions variable `SCOOP_PR_APP_CLIENT_ID` to the App's client ID.
+5. Run Autoupdate on main. Confirm the token step succeeds. The App opens a
+   PR only when a newer verified Windows release is available.
 
 If GitHub disables Autoupdate for inactivity, re-enable it in Actions and run
 it on main.
