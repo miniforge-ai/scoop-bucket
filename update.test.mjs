@@ -77,3 +77,15 @@ test('sign one manifest commit, recover a lost response and never duplicate the 
   assert.throws(run, /signature/);
   assert.throws(() => propose(next, 'owner/bucket', 'stale', call), /Stale/);
 });
+
+test('only the main proposal job can mint a bucket-scoped PR token', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const workflow = await readFile('.github/workflows/autoupdate.yml', 'utf8');
+  const [tests, proposal] = workflow.split('\n  propose:');
+  assert.doesNotMatch(tests, /secrets\.|: write/);
+  assert.match(proposal, /github.event_name != 'pull_request' && github.ref == 'refs\/heads\/main'/);
+  assert.match(proposal, /if: vars.SCOOP_PR_APP_CLIENT_ID != ''/);
+  assert.match(proposal, /owner: miniforge-ai\s+repositories: scoop-bucket\s+permission-pull-requests: write/);
+  assert.doesNotMatch(proposal, /permission-contents:|secrets\.SCOOP_PR_TOKEN/);
+  assert.match(proposal, /SCOOP_PR_APP_TOKEN: \$\{\{ steps\.pr-app\.outputs\.token \}\}/);
+});

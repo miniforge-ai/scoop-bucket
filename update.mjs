@@ -101,7 +101,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (next) {
     await verify(next);
     const link = propose(next, process.env.GITHUB_REPOSITORY, process.env.GITHUB_SHA,
-                         api, process.env.SCOOP_PR_TOKEN);
+                         api, process.env.SCOOP_PR_APP_TOKEN);
     if (link) {
       console.log('Review the signed manifest update:', link);
       appendFileSync(process.env.GITHUB_STEP_SUMMARY, '[Review the signed update](' + link + ')\n');
