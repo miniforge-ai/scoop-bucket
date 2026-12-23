@@ -30,26 +30,17 @@ Each run checks the latest stable release directly. If Windows is missing,
 the bucket keeps the last available version.
 
 For a newer version, the updater verifies the ZIP against the published
-checksum and GitHub's asset digest. It uses GitHub's signed commit API on
-a version branch. Review and squash-merge the resulting pull request to
-publish the manifest. Retries reuse the existing branch and open PR.
+checksum and GitHub's asset digest. It then commits the manifest straight to
+main through GitHub's signed commit API, so `scoop update miniforge` offers
+the release within minutes. No review is needed. If the download fails its
+check or main has moved, the run fails and commits nothing. The next run
+tries again.
 
-The default Actions token signs the commit and reads open pull requests.
-A separate private GitHub App opens the PR with a short-lived token.
-It cannot write repository contents. Without the App's client ID, the
-Actions summary links to a prefilled PR form.
+The job uses only the default Actions token. If main gets a branch rule that
+requires pull requests, Autoupdate needs an exception to it.
 
-### Configure the PR App
-
-1. Register a private GitHub App in the Miniforge organization. Disable
-   webhooks. Grant **Pull requests** read and write access and leave the
-   other permissions at their defaults.
-2. Install it only on `miniforge-ai/scoop-bucket`.
-3. Generate a private key. Store the complete PEM as the repository Actions
-   secret `SCOOP_PR_APP_PRIVATE_KEY`. Keep it out of the repository.
-4. Set the Actions variable `SCOOP_PR_APP_CLIENT_ID` to the App's client ID.
-5. Run Autoupdate on main. Confirm the token step succeeds. The App opens a
-   PR only when a newer verified Windows release is available.
+To withdraw a release, revert its commit here and delete the release or mark
+it as a prerelease in Miniforge. Otherwise the next run publishes it again.
 
 If GitHub disables Autoupdate for inactivity, re-enable it in Actions and run
 it on main.

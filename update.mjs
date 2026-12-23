@@ -2,7 +2,6 @@
 // A dispatch is a wake-up signal, never a download URL or shell command.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 const file = 'bucket/miniforge.json';
@@ -47,66 +46,38 @@ export async function verify({ url, hash }, download = fetch) {
   }
 }
 
-function api(path, data, token = process.env.GH_TOKEN) {
+function api(path, data) {
   const args = data ? ['--input', '-'] : [];
   return JSON.parse(execFileSync('gh', ['api', path, ...args], {
-    env: { PATH: process.env.PATH, HOME: process.env.HOME, GH_TOKEN: token },
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, GH_TOKEN: process.env.GH_TOKEN },
     input: JSON.stringify(data), encoding: 'utf8', timeout: 30000
   }));
 }
 
-export function propose(next, repo, base, call = api, prToken = '') {
+// Commit straight to main, as the release does for the Homebrew tap. The commit names
+// the main it was built from, so GitHub rejects it if main has moved since.
+export async function publish(release, repo, call = api, check = verify) {
   const root = 'repos/' + repo;
-  const branch = 'autoupdate/miniforge-' + next.version;
-  const title = 'chore(scoop): update Miniforge to ' + next.version;
-  const contents = Buffer.from(JSON.stringify(next, null, 4) + '\n').toString('base64');
-  if (call(root + '/branches/main').commit.sha !== base) throw Error('Stale main checkout');
-  const ref = 'heads/' + branch;
-  const existing = call(root + '/git/matching-refs/' + ref).find(r => r.ref === 'refs/' + ref);
-  if (!existing) call(root + '/git/refs', { ref: 'refs/' + ref, sha: base });
+  const read = ref => call(root + '/contents/' + file + '?ref=' + ref).content.replace(/\s/g, '');
+  const base = call(root + '/branches/main').commit.sha;
+  const next = candidate(JSON.parse(Buffer.from(read(base), 'base64').toString()), release);
+  if (!next) return;
+  await check(next);
 
-  // Recover safely if the previous attempt stopped after creating the branch or commit.
-  let oid = existing?.object.sha ?? base;
-  if (oid === base) {
-    const input = {
-      branch: { repositoryNameWithOwner: repo, branchName: branch },
-      expectedHeadOid: base, message: { headline: title },
-      fileChanges: { additions: [{ path: file, contents }] }
-    };
-    const { commit } = call('graphql', { query: mutation, variables: { input } }).data.createCommitOnBranch;
-    if (!commit.signature?.isValid) throw Error('Missing verified signature');
-    oid = commit.oid;
-  }
-  const diff = call(root + '/compare/main...' + oid);
-  const change = diff.files?.[0];
-  if (diff.total_commits !== 1 || diff.files.length !== 1 || change.filename !== file ||
-      change.status !== 'modified' || !diff.commits[0].commit.verification.verified ||
-      call(root + '/contents/' + file + '?ref=' + oid).content.replace(/\s/g, '') !== contents) {
-    throw Error('Unexpected update branch contents or signature');
-  }
-  const head = repo.split('/')[0] + ':' + branch;
-  if (call(root + '/pulls?state=open&base=main&head=' + encodeURIComponent(head)).length) return;
-  const compare = 'https://github.com/' + repo + '/compare/main...' + branch + '?expand=1';
-  if (!prToken) return compare;
-  const pr = call(root + '/pulls', {
-    base: 'main', head: branch, title,
-    body: 'Verified the Windows ZIP against its GitHub digest and published checksum.\n\n' + next.url
-  }, prToken);
-  return pr.html_url;
+  const contents = Buffer.from(JSON.stringify(next, null, 4) + '\n').toString('base64');
+  const input = {
+    branch: { repositoryNameWithOwner: repo, branchName: 'main' },
+    expectedHeadOid: base,
+    message: { headline: 'chore(scoop): update Miniforge to ' + next.version },
+    fileChanges: { additions: [{ path: file, contents }] }
+  };
+  const { commit } = call('graphql', { query: mutation, variables: { input } }).data.createCommitOnBranch;
+  if (!commit.signature?.isValid) throw Error('Missing verified signature');
+  if (read(commit.oid) !== contents) throw Error('Unexpected manifest on main');
+  return { version: next.version, oid: commit.oid };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const current = JSON.parse(readFileSync(file, 'utf8'));
-  const next = candidate(current, api('repos/' + upstream + '/releases/latest'));
-  if (next) {
-    await verify(next);
-    const link = propose(next, process.env.GITHUB_REPOSITORY, process.env.GITHUB_SHA,
-                         api, process.env.SCOOP_PR_APP_TOKEN);
-    if (link) {
-      console.log('Review the signed manifest update:', link);
-      appendFileSync(process.env.GITHUB_STEP_SUMMARY, '[Review the signed update](' + link + ')\n');
-    }
-  } else {
-    console.log('No newer Windows release available.');
-  }
+  const done = await publish(api('repos/' + upstream + '/releases/latest'), process.env.GITHUB_REPOSITORY);
+  console.log(done ? `Published ${done.version} to main in ${done.oid}` : 'No newer Windows release available.');
 }
