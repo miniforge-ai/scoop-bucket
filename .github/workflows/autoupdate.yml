@@ -21,7 +21,7 @@ jobs:
           persist-credentials: false
       - run: node --test update.test.mjs
 
-  propose:
+  publish:
     needs: test
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     concurrency: scoop-update
@@ -29,23 +29,11 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write
-      pull-requests: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - name: Mint a bucket-only PR token
-        if: vars.SCOOP_PR_APP_CLIENT_ID != ''
-        id: pr-app
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
-        with:
-          client-id: ${{ vars.SCOOP_PR_APP_CLIENT_ID }}
-          private-key: ${{ secrets.SCOOP_PR_APP_PRIVATE_KEY }}
-          owner: miniforge-ai
-          repositories: scoop-bucket
-          permission-pull-requests: write
-      - name: Propose the latest Windows release
+      - name: Publish the latest Windows release
         env:
-          SCOOP_PR_APP_TOKEN: ${{ steps.pr-app.outputs.token }}
           GH_TOKEN: ${{ github.token }}
         run: node update.mjs

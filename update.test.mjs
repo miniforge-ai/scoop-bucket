@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { candidate, propose, verify } from './update.mjs';
+import { candidate, publish, verify } from './update.mjs';
 
 const name = 'miniforge-windows-x86_64.zip';
 const url = 'https://github.com/miniforge-ai/miniforge/releases/download/v2026.12.18.10/' + name;
@@ -34,58 +34,64 @@ test('both the checksum file and downloaded bytes must match GitHub', async () =
   await assert.rejects(verify(next, async () => new Response('', { status: 404 })), /404/);
 });
 
-test('sign one manifest commit, recover a lost response and never duplicate the PR', () => {
-  const writes = [];
-  let contents;
-  let verified = true;
-  const branch = 'autoupdate/miniforge-' + next.version;
-  function call(path, data, token) {
-    assert.equal(token, path.endsWith('/pulls') ? 'test-only' : undefined);
-    if (data) writes.push(path);
-    if (path.endsWith('/branches/main')) return { commit: { sha: 'base' } };
-    if (path.includes('/matching-refs/')) return contents
-      ? [{ ref: 'refs/heads/' + branch, object: { sha: 'tip' } }] : [];
-    if (path.endsWith('/git/refs')) return assert.equal(data.ref, 'refs/heads/' + branch);
-    if (path === 'graphql') {
-      const input = data.variables.input;
-      assert.equal(input.expectedHeadOid, 'base');
-      assert.equal(input.branch.branchName, branch);
-      assert.equal(input.fileChanges.additions[0].path, 'bucket/miniforge.json');
-      contents = input.fileChanges.additions[0].contents;
-      assert.deepEqual(JSON.parse(Buffer.from(contents, 'base64').toString()), next);
-      return { data: { createCommitOnBranch: { commit: { oid: 'tip', signature: { isValid: true } } } } };
+const encode = manifest => Buffer.from(JSON.stringify(manifest, null, 4) + '\n').toString('base64');
+
+// A stand-in for GitHub: main holds one manifest, and a commit moves it.
+function github(manifest, { signed = true, landed } = {}) {
+  const files = { base: encode(manifest) };
+  const inputs = [];
+  let head = 'base';
+  function call(path, data) {
+    if (path === 'repos/owner/bucket/branches/main') return { commit: { sha: head } };
+    if (path.includes('/contents/bucket/miniforge.json?ref=')) {
+      // GitHub wraps the base64 it returns.
+      return { content: files[path.split('?ref=')[1]].replace(/.{60}/g, '$&\n') };
     }
-    if (path.includes('/compare/')) return {
-      total_commits: 1, files: [{ filename: 'bucket/miniforge.json', status: 'modified' }],
-      commits: [{ commit: { verification: { verified } } }]
-    };
-    if (path.includes('/contents/')) return { content: contents };
-    if (path.includes('/pulls?')) return writes.length === 3 ? [{}] : [];
-    assert.equal(path, 'repos/owner/bucket/pulls');
-    assert.equal(data.base, 'main');
-    assert.equal(data.head, branch);
-    throw Error('lost response');
+    assert.equal(path, 'graphql');
+    const { input } = data.variables;
+    inputs.push(input);
+    if (input.expectedHeadOid !== head) throw Error('main moved');
+    head = 'tip';
+    files.tip = landed ?? input.fileChanges.additions[0].contents;
+    return { data: { createCommitOnBranch: { commit: { oid: 'tip', signature: { isValid: signed } } } } };
   }
-  const run = () => propose(next, 'owner/bucket', 'base', call, 'test-only');
-  assert.equal(propose(next, 'owner/bucket', 'base', call),
-    'https://github.com/owner/bucket/compare/main...' + branch + '?expand=1');
-  assert.deepEqual(writes, ['repos/owner/bucket/git/refs', 'graphql']);
-  assert.throws(run, /lost response/);
-  run();
-  assert.deepEqual(writes, ['repos/owner/bucket/git/refs', 'graphql', 'repos/owner/bucket/pulls']);
-  verified = false;
-  assert.throws(run, /signature/);
-  assert.throws(() => propose(next, 'owner/bucket', 'stale', call), /Stale/);
+  return { call, inputs, move: () => { head = 'other'; } };
+}
+
+test('one signed commit puts a verified release on main, and a rerun does nothing', async () => {
+  const { call, inputs } = github(before);
+  const checked = [];
+  const run = () => publish(release, 'owner/bucket', call, async found => checked.push(found));
+  assert.deepEqual(await run(), { version: next.version, oid: 'tip' });
+  assert.deepEqual(checked, [next]);
+  assert.equal(inputs.length, 1);
+  assert.deepEqual(inputs[0].branch, { repositoryNameWithOwner: 'owner/bucket', branchName: 'main' });
+  assert.equal(inputs[0].expectedHeadOid, 'base');
+  assert.deepEqual(inputs[0].fileChanges.additions, [{ path: 'bucket/miniforge.json', contents: encode(next) }]);
+  assert.equal(await run(), undefined);
+  assert.equal(inputs.length, 1);
 });
 
-test('only the main proposal job can mint a bucket-scoped PR token', async () => {
+test('nothing is committed when the download fails its check or main has moved', async () => {
+  const bad = github(before);
+  await assert.rejects(publish(release, 'owner/bucket', bad.call, async () => { throw Error('ZIP'); }), /ZIP/);
+  assert.equal(bad.inputs.length, 0);
+  const raced = github(before);
+  await assert.rejects(publish(release, 'owner/bucket', raced.call, async () => raced.move()), /main moved/);
+});
+
+test('an unsigned commit or an unexpected manifest fails the run', async () => {
+  const run = options => publish(release, 'owner/bucket', github(before, options).call, async () => {});
+  await assert.rejects(run({ signed: false }), /signature/);
+  await assert.rejects(run({ landed: encode(before) }), /Unexpected manifest/);
+});
+
+test('only the publish job on main can write, and pull requests get no secrets', async () => {
   const { readFile } = await import('node:fs/promises');
   const workflow = await readFile('.github/workflows/autoupdate.yml', 'utf8');
-  const [tests, proposal] = workflow.split('\n  propose:');
+  const [tests, publishing] = workflow.split('\n  publish:');
   assert.doesNotMatch(tests, /secrets\.|: write/);
-  assert.match(proposal, /github.event_name != 'pull_request' && github.ref == 'refs\/heads\/main'/);
-  assert.match(proposal, /if: vars.SCOOP_PR_APP_CLIENT_ID != ''/);
-  assert.match(proposal, /owner: miniforge-ai\s+repositories: scoop-bucket\s+permission-pull-requests: write/);
-  assert.doesNotMatch(proposal, /permission-contents:|secrets\.SCOOP_PR_TOKEN/);
-  assert.match(proposal, /SCOOP_PR_APP_TOKEN: \$\{\{ steps\.pr-app\.outputs\.token \}\}/);
+  assert.match(publishing, /github.event_name != 'pull_request' && github.ref == 'refs\/heads\/main'/);
+  assert.match(publishing, /permissions:\s+contents: write\s+steps:/);
+  assert.doesNotMatch(workflow, /secrets\./);
 });
