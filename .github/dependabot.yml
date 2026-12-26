@@ -1,0 +1,11 @@
+# Dependabot checks once a month for a new version of the checkout action
+# the Autoupdate workflow uses, and opens one pull request for it.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
