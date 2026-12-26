@@ -1,10 +1,10 @@
 {
-    "version": "2026.12.26.30",
+    "version": "2026.12.26.31",
     "description": "Autonomous software factory — built on MiniForge Core",
     "homepage": "https://miniforge.ai",
     "license": "Apache-2.0",
-    "url": "https://github.com/miniforge-ai/miniforge/releases/download/v2026.12.26.30/miniforge-windows-x86_64.zip",
-    "hash": "b57d41a6f70abc0fc808a529014f15a392bdc3ae8885f478af896beaaafe24b0",
+    "url": "https://github.com/miniforge-ai/miniforge/releases/download/v2026.12.26.31/miniforge-windows-x86_64.zip",
+    "hash": "9681c15de0a4c49aeef8c27b47a809f7ac8a061643b3f14f4d4aef43d9fcc984",
     "bin": "mf.cmd",
     "depends": "scoop-clojure/babashka",
     "checkver": {
